@@ -4077,7 +4077,7 @@
   },
   {
     "slug": "01-house-celiac",
-    "date": "2026-11-28",
+    "date": "2026-11-27",
     "time": "19:00",
     "tz": "+03:00",
     "status": "pending",
@@ -4095,7 +4095,7 @@
   },
   {
     "slug": "02-house-wilson",
-    "date": "2026-11-29",
+    "date": "2026-11-28",
     "time": "19:00",
     "tz": "+03:00",
     "status": "pending",
@@ -4112,7 +4112,7 @@
   },
   {
     "slug": "03-analizy-doma",
-    "date": "2026-11-30",
+    "date": "2026-11-29",
     "time": "19:00",
     "tz": "+03:00",
     "status": "pending",
@@ -4129,7 +4129,7 @@
   },
   {
     "slug": "04-sahar",
-    "date": "2026-12-01",
+    "date": "2026-11-30",
     "time": "19:00",
     "tz": "+03:00",
     "status": "pending",
@@ -4146,7 +4146,7 @@
   },
   {
     "slug": "05-ukol",
-    "date": "2026-12-02",
+    "date": "2026-12-01",
     "time": "19:00",
     "tz": "+03:00",
     "status": "pending",
@@ -4163,7 +4163,7 @@
   },
   {
     "slug": "06-house-addison",
-    "date": "2026-12-03",
+    "date": "2026-12-02",
     "time": "19:00",
     "tz": "+03:00",
     "status": "pending",
@@ -4180,7 +4180,7 @@
   },
   {
     "slug": "07-kalcinaty",
-    "date": "2026-12-04",
+    "date": "2026-12-03",
     "time": "19:00",
     "tz": "+03:00",
     "status": "pending",
@@ -4197,7 +4197,7 @@
   },
   {
     "slug": "08-house-meningioma",
-    "date": "2026-12-05",
+    "date": "2026-12-04",
     "time": "19:00",
     "tz": "+03:00",
     "status": "pending",
@@ -4214,7 +4214,7 @@
   },
   {
     "slug": "09-schitovidka-kofe",
-    "date": "2026-12-06",
+    "date": "2026-12-05",
     "time": "19:00",
     "tz": "+03:00",
     "status": "pending",
