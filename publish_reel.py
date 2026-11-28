@@ -50,10 +50,20 @@ def due_entry(schedule):
     return best_i
 
 
+def thumb_rel(slug):
+    """png у старых роликов, jpg у обложек-иллюстраций (лимит превью YouTube 2 МБ)."""
+    for ext in ("png", "jpg", "jpeg"):
+        rel = f"thumbs/{slug}.{ext}"
+        if os.path.exists(rel):
+            return rel
+    return None
+
+
 def publish_ig(slug, caption):
     token = os.environ["INSTAGRAM_ACCESS_TOKEN"]
     video_url = f"{REPO_RAW}/videos/{slug}.mp4"
-    cover_url = f"{REPO_RAW}/thumbs/{slug}.png"
+    rel = thumb_rel(slug) or f"thumbs/{slug}.png"
+    cover_url = f"{REPO_RAW}/{rel}"
     r = requests.post(f"{GRAPH}/{IG_USER_ID}/media", params={
         "media_type": "REELS", "video_url": video_url, "cover_url": cover_url,
         "caption": caption, "share_to_feed": "true", "access_token": token}, timeout=120).json()
@@ -112,8 +122,8 @@ def publish_yt(slug, title, caption, tags, first_comment=None, yt_caption=None):
     while resp is None:
         _, resp = req.next_chunk()
     vid = resp["id"]
-    thumb = f"thumbs/{slug}.png"
-    if os.path.exists(thumb):
+    thumb = thumb_rel(slug)
+    if thumb:
         yt.thumbnails().set(videoId=vid, media_body=MediaFileUpload(thumb)).execute()
     comment_err = None
     if first_comment:                       # первый коммент со ссылкой (ключевые ролики; пин — вручную)
