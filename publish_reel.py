@@ -19,6 +19,7 @@ Env:
 """
 import json
 import os
+import re
 import sys
 import time
 from datetime import datetime, timezone, timedelta
@@ -90,7 +91,13 @@ def publish_ig(slug, caption):
     return perma.get("permalink") or ("https://www.instagram.com/reel/" + pub["id"])
 
 
-def publish_yt(slug, title, caption, tags, first_comment=None, yt_caption=None):
+def publish_yt(slug, title, caption, tags, first_comment=None, yt_caption=None,
+               no_hashtags=False):
+    # Опыт «хештеги в заголовке»: в ветке B хештеги из заголовка YouTube убираем.
+    # Меняется ровно одна вещь - заголовок; описание, теги и файл остаются прежними.
+    if no_hashtags:
+        title = re.sub(r"\s*#[^\s#]+", "", title).strip()
+
     from google.oauth2.credentials import Credentials
     from google.auth.transport.requests import Request
     from googleapiclient.discovery import build
@@ -144,7 +151,14 @@ def main():
         print("Нет созревших pending-роликов. Выходим.")
         return 0
     e = schedule[i]
-    print(f"Публикую {e['slug']} (слот {e['date']} {e['time']}) на: {','.join(PLATFORMS)}")
+    # Опыт «хештеги в заголовке»: ветки чередуются по числу уже размеченных роликов,
+    # а не по дате: так чередование не сбивается, если очередь пополняют вразнобой.
+    # Ветка B публикуется без хештегов в заголовке YouTube; метка живёт в schedule.json,
+    # чтобы замер мог связать ролик с веткой, не полагаясь на текст заголовка.
+    if not e.get("branch"):
+        done = sum(1 for x in schedule if x.get("branch"))
+        e["branch"] = "A" if done % 2 == 0 else "B"
+    print(f"Публикую {e['slug']} (слот {e['date']} {e['time']}, ветка {e['branch']}) на: {','.join(PLATFORMS)}")
 
     results, failed = {}, []
     if "ig" in PLATFORMS:
@@ -157,7 +171,7 @@ def main():
         try:
             results["youtube"], yt_cerr = publish_yt(
                 e["slug"], e["title"], e["caption"], e.get("tags", []), e.get("yt_comment"),
-                e.get("yt_caption"))
+                e.get("yt_caption"), no_hashtags=(e.get("branch") == "B"))
             print("  ✓ YT:", results["youtube"])
             if yt_cerr:
                 failed.append(f"yt_comment: {yt_cerr}"); print("  ✗ YT comment:", yt_cerr)
