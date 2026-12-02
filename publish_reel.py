@@ -2,8 +2,9 @@
 """Cloud reel publisher — runs inside GitHub Actions (PC-off), mirrors the carousel workflow.
 
 One run = ONE due reel → Instagram Reel (video_url + designed cover_url) + YouTube Short.
-Picks the earliest pending entry in schedule.json whose slot time has already passed (never early,
-only late), marks it published, and the workflow commits schedule.json back.
+Picks the earliest pending entry whose slot has passed. YouTube, если слот ещё впереди
+на 20 минут - 8 часов, заливается заранее закрытым с publishAt. Instagram выходит только
+в сам слот. Workflow commits schedule.json back.
 
 VK is NOT here on purpose: its video token is IP-bound + 24h and GH runners change IP → handled
 separately (local PC / VPS).
@@ -36,19 +37,36 @@ SCHEDULE_FILE = os.environ.get("SCHEDULE_FILE", "schedule.json")
 MSK = timezone(timedelta(hours=3))
 
 
-def due_entry(schedule):
-    """Earliest pending whose slot already passed (drains strictly in order, never early)."""
+PREP_WINDOW = timedelta(hours=8)
+PREP_LEAD = timedelta(minutes=20)
+
+
+def slot_dt(entry):
+    return datetime.strptime(f"{entry['date']} {entry['time']}", "%Y-%m-%d %H:%M").replace(tzinfo=MSK)
+
+
+def pick_entry(schedule):
+    """Сначала самый ранний уже созревший pending. Если таких нет, ближайший
+    будущий в окне 8 часов, которому ещё не поставлена отложка YouTube.
+    Раньше слота в Instagram ничего не уходит."""
     now = datetime.now(MSK)
-    best_i, best_dt = None, None
+    due_i, due_dt = None, None
+    prep_i, prep_dt = None, None
     for i, e in enumerate(schedule):
         if e.get("status") != "pending":
             continue
-        dt = datetime.strptime(f"{e['date']} {e['time']}", "%Y-%m-%d %H:%M").replace(tzinfo=MSK)
-        if dt > now:
-            continue
-        if best_dt is None or dt < best_dt:
-            best_i, best_dt = i, dt
-    return best_i
+        dt = slot_dt(e)
+        if dt <= now:
+            if due_dt is None or dt < due_dt:
+                due_i, due_dt = i, dt
+        elif not e.get("yt_video_id") and PREP_LEAD < (dt - now) <= PREP_WINDOW:
+            if prep_dt is None or dt < prep_dt:
+                prep_i, prep_dt = i, dt
+    if due_i is not None:
+        return "due", due_i
+    if prep_i is not None:
+        return "prep", prep_i
+    return None, None
 
 
 def thumb_rel(slug):
@@ -91,8 +109,25 @@ def publish_ig(slug, caption):
     return perma.get("permalink") or ("https://www.instagram.com/reel/" + pub["id"])
 
 
+def wait_yt_processed(yt, vid, timeout=900):
+    """Обложку и публичный статус ставим после обработки, не по сырому файлу."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        listed = yt.videos().list(part="processingDetails", id=vid).execute()
+        items = listed.get("items") or []
+        status = ""
+        if items:
+            status = (items[0].get("processingDetails") or {}).get("processingStatus") or ""
+        if status == "succeeded":
+            return
+        if status in ("failed", "terminated"):
+            raise RuntimeError("YT processing " + status)
+        time.sleep(15)
+    raise RuntimeError("YT processing timeout")
+
+
 def publish_yt(slug, title, caption, tags, first_comment=None, yt_caption=None,
-               no_hashtags=False):
+               no_hashtags=False, publish_at=None):
     # Опыт «хештеги в заголовке»: в ветке B хештеги из заголовка YouTube убираем.
     # Меняется ровно одна вещь - заголовок; описание, теги и файл остаются прежними.
     if no_hashtags:
@@ -114,10 +149,15 @@ def publish_yt(slug, title, caption, tags, first_comment=None, yt_caption=None,
     # YT gets its own description if provided (no IG keyword→DM CTA; link lives in the pinned
     # first comment). Falls back to the shared IG caption when yt_caption is absent.
     description = (yt_caption or caption) + "\n\n#Shorts"
+    status = {"privacyStatus": "private", "selfDeclaredMadeForKids": False}
+    # publishAt и ручная отложка Студии - одно поле. Пока ролик private,
+    # публичным его делает сам YouTube в этот час, уже после обработки.
+    if publish_at is not None:
+        status["publishAt"] = publish_at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     body = {
         "snippet": {"title": title[:95], "description": description,
                     "tags": tags, "categoryId": "22"},
-        "status": {"privacyStatus": "public", "selfDeclaredMadeForKids": False},
+        "status": status,
     }
     # YT-specific cut if present (e.g. different burned CTA): videos/<slug>-yt.mp4, else the IG file
     yt_file = f"videos/{slug}-yt.mp4"
@@ -129,9 +169,15 @@ def publish_yt(slug, title, caption, tags, first_comment=None, yt_caption=None,
     while resp is None:
         _, resp = req.next_chunk()
     vid = resp["id"]
+    wait_yt_processed(yt, vid)
     thumb = thumb_rel(slug)
     if thumb:
         yt.thumbnails().set(videoId=vid, media_body=MediaFileUpload(thumb)).execute()
+    if publish_at is None:
+        yt.videos().update(part="status", body={
+            "id": vid,
+            "status": {"privacyStatus": "public", "selfDeclaredMadeForKids": False},
+        }).execute()
     comment_err = None
     if first_comment:                       # первый коммент со ссылкой (ключевые ролики; пин — вручную)
         try:
@@ -146,11 +192,12 @@ def publish_yt(slug, title, caption, tags, first_comment=None, yt_caption=None,
 def main():
     with open(SCHEDULE_FILE, encoding="utf-8") as f:
         schedule = json.load(f)
-    i = due_entry(schedule)
+    mode, i = pick_entry(schedule)
     if i is None:
         print("Нет созревших pending-роликов. Выходим.")
         return 0
     e = schedule[i]
+    when = slot_dt(e)
     # Опыт «хештеги в заголовке»: ветки чередуются по числу уже размеченных роликов,
     # а не по дате: так чередование не сбивается, если очередь пополняют вразнобой.
     # Ветка B публикуется без хештегов в заголовке YouTube; метка живёт в schedule.json,
@@ -158,28 +205,55 @@ def main():
     if not e.get("branch"):
         done = sum(1 for x in schedule if x.get("branch"))
         e["branch"] = "A" if done % 2 == 0 else "B"
-    print(f"Публикую {e['slug']} (слот {e['date']} {e['time']}, ветка {e['branch']}) на: {','.join(PLATFORMS)}")
+    print(f"Публикую {e['slug']} (слот {e['date']} {e['time']}, ветка {e['branch']}, режим {mode}) на: {','.join(PLATFORMS)}")
 
     results, failed = {}, []
+    fresh = {}
+    if mode == "prep":
+        if "yt" not in PLATFORMS:
+            print("YouTube выключен, заранее ставить нечего.")
+            return 0
+        try:
+            url, yt_cerr = publish_yt(
+                e["slug"], e["title"], e["caption"], e.get("tags", []), e.get("yt_comment"),
+                e.get("yt_caption"), no_hashtags=(e.get("branch") == "B"), publish_at=when)
+            e["yt_video_id"] = url.rsplit("/", 1)[-1]
+            e["yt_url"] = url
+            if yt_cerr:
+                e["yt_comment_error"] = yt_cerr
+            with open(SCHEDULE_FILE, "w", encoding="utf-8") as f:
+                json.dump(schedule, f, ensure_ascii=False, indent=2)
+            print("  ✓ YT отложка:", url)
+        except Exception as ex:
+            print("  ✗ YT prep:", ex)
+            return 1
+        return 0
     if "ig" in PLATFORMS:
         try:
-            results["instagram"] = publish_ig(e["slug"], e["caption"])
-            print("  ✓ IG:", results["instagram"])
+            fresh["instagram"] = publish_ig(e["slug"], e["caption"])
+            print("  ✓ IG:", fresh["instagram"])
         except Exception as ex:
             failed.append(f"ig: {ex}"); print("  ✗ IG:", ex)
     if "yt" in PLATFORMS:
-        try:
-            results["youtube"], yt_cerr = publish_yt(
-                e["slug"], e["title"], e["caption"], e.get("tags", []), e.get("yt_comment"),
-                e.get("yt_caption"), no_hashtags=(e.get("branch") == "B"))
-            print("  ✓ YT:", results["youtube"])
-            if yt_cerr:
-                failed.append(f"yt_comment: {yt_cerr}"); print("  ✗ YT comment:", yt_cerr)
-        except Exception as ex:
-            failed.append(f"yt: {ex}"); print("  ✗ YT:", ex)
+        if e.get("yt_url"):
+            print("  ✓ YT уже в отложке:", e["yt_url"])
+        else:
+            try:
+                fresh["youtube"], yt_cerr = publish_yt(
+                    e["slug"], e["title"], e["caption"], e.get("tags", []), e.get("yt_comment"),
+                    e.get("yt_caption"), no_hashtags=(e.get("branch") == "B"))
+                print("  ✓ YT:", fresh["youtube"])
+                if yt_cerr:
+                    failed.append(f"yt_comment: {yt_cerr}"); print("  ✗ YT comment:", yt_cerr)
+            except Exception as ex:
+                failed.append(f"yt: {ex}"); print("  ✗ YT:", ex)
 
-    # mark published only if at least one platform succeeded; record per-platform result
-    if results:
+    # Уже поставленная отложка YouTube сама по себе не закрывает слот:
+    # иначе сбой Instagram больше не повторится.
+    if fresh:
+        results = dict(fresh)
+        if e.get("yt_url"):
+            results["youtube"] = e["yt_url"]
         e["status"] = "published"
         e["results"] = results
         e["published_at"] = datetime.now(MSK).isoformat()
