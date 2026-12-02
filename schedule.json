@@ -4300,7 +4300,7 @@
   },
   {
     "slug": "skazka-oboroten",
-    "date": "2026-12-07",
+    "date": "2026-12-13",
     "time": "19:00",
     "tz": "+03:00",
     "status": "pending",
@@ -4316,7 +4316,7 @@
   },
   {
     "slug": "skazka-rusalka",
-    "date": "2026-12-08",
+    "date": "2026-12-16",
     "time": "19:00",
     "tz": "+03:00",
     "status": "pending",
@@ -4332,7 +4332,7 @@
   },
   {
     "slug": "skazka-gorynych",
-    "date": "2026-12-09",
+    "date": "2026-12-20",
     "time": "19:00",
     "tz": "+03:00",
     "status": "pending",
