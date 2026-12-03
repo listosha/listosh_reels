@@ -45,6 +45,17 @@ def slot_dt(entry):
     return datetime.strptime(f"{entry['date']} {entry['time']}", "%Y-%m-%d %H:%M").replace(tzinfo=MSK)
 
 
+def entry_platforms(entry):
+    """Площадки записи. Без поля platforms остаётся общий список, по умолчанию ig и yt."""
+    raw = entry.get("platforms")
+    if not raw:
+        return PLATFORMS
+    if isinstance(raw, str):
+        raw = [p.strip() for p in raw.split(",") if p.strip()]
+    allowed = [p for p in raw if p in ("ig", "yt")]
+    return allowed or PLATFORMS
+
+
 def pick_entry(schedule):
     """Сначала самый ранний уже созревший pending. Если таких нет, ближайший
     будущий в окне 8 часов, которому ещё не поставлена отложка YouTube.
@@ -205,12 +216,13 @@ def main():
     if not e.get("branch"):
         done = sum(1 for x in schedule if x.get("branch"))
         e["branch"] = "A" if done % 2 == 0 else "B"
-    print(f"Публикую {e['slug']} (слот {e['date']} {e['time']}, ветка {e['branch']}, режим {mode}) на: {','.join(PLATFORMS)}")
+    plats = entry_platforms(e)
+    print(f"Публикую {e['slug']} (слот {e['date']} {e['time']}, ветка {e['branch']}, режим {mode}) на: {','.join(plats)}")
 
     results, failed = {}, []
     fresh = {}
     if mode == "prep":
-        if "yt" not in PLATFORMS:
+        if "yt" not in plats:
             print("YouTube выключен, заранее ставить нечего.")
             return 0
         try:
@@ -228,13 +240,13 @@ def main():
             print("  ✗ YT prep:", ex)
             return 1
         return 0
-    if "ig" in PLATFORMS:
+    if "ig" in plats:
         try:
             fresh["instagram"] = publish_ig(e["slug"], e["caption"])
             print("  ✓ IG:", fresh["instagram"])
         except Exception as ex:
             failed.append(f"ig: {ex}"); print("  ✗ IG:", ex)
-    if "yt" in PLATFORMS:
+    if "yt" in plats:
         if e.get("yt_url"):
             print("  ✓ YT уже в отложке:", e["yt_url"])
         else:
