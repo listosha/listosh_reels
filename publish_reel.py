@@ -249,6 +249,10 @@ def main():
     if "yt" in plats:
         if e.get("yt_url"):
             print("  ✓ YT уже в отложке:", e["yt_url"])
+            # Ролик только для YouTube: отложка уже стоит, Instagram ждать нечего.
+            # Без этой отметки запись остаётся pending и держит всю очередь.
+            if "ig" not in plats:
+                fresh["youtube"] = e["yt_url"]
         else:
             try:
                 fresh["youtube"], yt_cerr = publish_yt(
