@@ -4490,7 +4490,7 @@
     "date": "2026-12-14",
     "time": "19:00",
     "tz": "+03:00",
-    "status": "pending",
+    "status": "published",
     "title": "Плато на уколах: почему вес встал",
     "caption": "Почему на уколах вес встал?\nЧаще препарат не сломался: к году расход меньше, порции тихо подрастают, и еду ещё ниже я не режу.\nПодробный разбор и чек-лист в Telegram: https://t.me/alex_nutrition\nКурс «На уколах»: 10 мест\nhttps://listoshenkov.ru/na-ukolah/\nНе заменяет консультацию врача.\n\n#уколыдляпохудения #GLP1 #оземпик #плато #питаниенауколах",
     "yt_caption": "Почему на уколах вес встал?\nЧаще препарат не сломался: к году расход меньше, порции тихо подрастают, и еду ещё ниже я не режу.\nПодробный разбор и чек-лист в Telegram: https://t.me/alex_nutrition\nКурс «На уколах»: 10 мест\nhttps://listoshenkov.ru/na-ukolah/\nНе заменяет консультацию врача.\n\n#уколыдляпохудения #GLP1 #оземпик #плато #питаниенауколах",
@@ -4506,7 +4506,11 @@
     ],
     "branch": "B",
     "yt_video_id": "VSyO9_EhCKk",
-    "yt_url": "https://youtu.be/VSyO9_EhCKk"
+    "yt_url": "https://youtu.be/VSyO9_EhCKk",
+    "results": {
+      "youtube": "https://youtu.be/VSyO9_EhCKk"
+    },
+    "published_at": "2026-12-14T19:07:54.374184+03:00"
   },
   {
     "slug": "na-ukolah-volosy",
