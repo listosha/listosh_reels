@@ -1,7 +1,6 @@
 # -*- coding: utf-8 -*-
 """Mocked tests for Instagram upload paths and YouTube skip-on-retry."""
 import json
-import os
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -10,8 +9,6 @@ import pytest
 import publish_reel
 
 
-GRAPH = "https://graph.facebook.com/v21.0"
-IG_USER_ID = "17841403939108726"
 TOKEN = "test-token"
 REPO_RAW = "https://raw.githubusercontent.com/listosha/listosh_reels/main"
 RELEASE_URL = (
@@ -25,7 +22,7 @@ PROCESSING_FAILED = (
 
 
 class FakeResponse:
-    def __init__(self, payload=None, status_code=200, text=None):
+    def __init__(self, payload=None, status_code=200, text=None, url=None):
         self.status_code = status_code
         self._payload = payload if payload is not None else {}
         if text is not None:
@@ -35,6 +32,7 @@ class FakeResponse:
         else:
             self.text = str(payload or "")
         self.ok = 200 <= status_code < 300
+        self.url = url
 
     def json(self):
         if isinstance(self._payload, (dict, list)):
@@ -44,6 +42,12 @@ class FakeResponse:
     def raise_for_status(self):
         if not self.ok:
             raise RuntimeError(f"HTTP {self.status_code}")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
 
 
 def _write_video(path: Path, size: int):
@@ -56,11 +60,15 @@ def _write_video(path: Path, size: int):
 def workdir(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("INSTAGRAM_ACCESS_TOKEN", TOKEN)
-    monkeypatch.setattr(publish_reel, "GRAPH", GRAPH)
-    monkeypatch.setattr(publish_reel, "IG_USER_ID", IG_USER_ID)
+    monkeypatch.setattr(publish_reel, "GRAPH", "https://graph.facebook.com/v21.0")
+    monkeypatch.setattr(publish_reel, "IG_USER_ID", "17841403939108726")
     monkeypatch.setattr(publish_reel, "REPO_RAW", REPO_RAW)
     monkeypatch.setattr(publish_reel, "PLATFORMS", ["ig", "yt"])
     monkeypatch.setattr(publish_reel.time, "sleep", lambda *_: None)
+    monkeypatch.setattr(
+        publish_reel.requests, "head",
+        lambda url, allow_redirects=True, timeout=None: FakeResponse({}, url=url),
+    )
     (tmp_path / "thumbs").mkdir()
     (tmp_path / "thumbs" / "clip.jpg").write_bytes(b"jpeg")
     (tmp_path / "thumbs" / "mify-911-antifriz.jpg").write_bytes(b"jpeg")
@@ -228,11 +236,39 @@ def test_video_url_failure_falls_back_to_resumable(workdir):
     assert paths == ["video_url", "resumable", "rupload", "publish"]
 
 
+def test_successful_publish_is_not_retried_when_permalink_lookup_fails(workdir):
+    _write_video(workdir / "videos" / "mify-911-antifriz.mp4", 113 * 1024 * 1024)
+    entry = {"slug": "mify-911-antifriz", "video_url": RELEASE_URL}
+    posts = []
+
+    def fake_post(url, params=None, headers=None, data=None, timeout=None):
+        posts.append(str(url))
+        if str(url).endswith("/media"):
+            return FakeResponse({"id": "cid-published"})
+        if str(url).endswith("/media_publish"):
+            return FakeResponse({"id": "media-published"})
+        raise AssertionError(f"unexpected POST {url}")
+
+    def fake_get(url, params=None, timeout=None):
+        if params and "status_code" in (params.get("fields") or ""):
+            return FakeResponse({"status_code": "FINISHED"})
+        raise RuntimeError("permalink timeout")
+
+    with patch.object(publish_reel.requests, "post", side_effect=fake_post), \
+            patch.object(publish_reel.requests, "get", side_effect=fake_get):
+        link = publish_reel.publish_ig("mify-911-antifriz", "caption", entry)
+
+    assert link.endswith("media-published")
+    assert sum(1 for url in posts if url.endswith("/media_publish")) == 1
+    assert not any("rupload.facebook.com" in url for url in posts)
+    assert sum(1 for url in posts if url.endswith("/media")) == 1
+
+
 def test_retry_publishes_instagram_without_reuploading_youtube(workdir, monkeypatch):
     _write_video(workdir / "videos" / "mify-911-antifriz.mp4", 2048)
     schedule = [{
         "slug": "mify-911-antifriz",
-        "date": "2026-12-26",
+        "date": "2020-01-01",
         "time": "19:00",
         "status": "pending",
         "title": "Разбор 9-1-1",
