@@ -39,6 +39,9 @@ MSK = timezone(timedelta(hours=3))
 
 PREP_WINDOW = timedelta(hours=8)
 PREP_LEAD = timedelta(minutes=20)
+# GitHub raw/git не отдаёт файлы больше 100 МиБ; Instagram Reels video_url — до 300 МБ.
+GIT_RAW_MAX_BYTES = 100 * 1024 * 1024
+IG_REELS_MAX_BYTES = 300 * 1024 * 1024
 
 
 def slot_dt(entry):
@@ -109,59 +112,156 @@ def ensure_video(slug, entry):
     return path
 
 
-def publish_ig(slug, caption, entry=None):
-    token = os.environ["INSTAGRAM_ACCESS_TOKEN"]
-    rel = thumb_rel(slug) or f"thumbs/{slug}.png"
-    cover_url = f"{REPO_RAW}/{rel}"
-    local = f"videos/{slug}.mp4"
-    # Обычные ролики Meta по-прежнему качает с GitHub. Файл больше 100 МБ
-    # в git не кладём: после скачивания на раннер льём байтами, обложку оставляем.
-    use_resumable = bool((entry or {}).get("video_url")) or (
-        os.path.exists(local) and os.path.getsize(local) > 100 * 1024 * 1024
-    )
-    if use_resumable and os.path.exists(local) and os.path.getsize(local) > 0:
-        size = os.path.getsize(local)
-        r = requests.post(f"{GRAPH}/{IG_USER_ID}/media", params={
-            "media_type": "REELS", "upload_type": "resumable",
-            "cover_url": cover_url, "caption": caption, "share_to_feed": "true",
-            "access_token": token}, timeout=120).json()
-        if "id" not in r:
-            raise RuntimeError("IG container: " + json.dumps(r, ensure_ascii=False))
-        cid = r["id"]
-        upload_uri = r.get("uri") or f"https://rupload.facebook.com/ig-api-upload/v21.0/{cid}"
-        with open(local, "rb") as f:
-            up = requests.post(upload_uri, headers={
-                "Authorization": f"OAuth {token}",
-                "offset": "0", "file_size": str(size),
-            }, data=f, timeout=600)
-        if not up.ok or '"success":false' in up.text.replace(" ", ""):
-            raise RuntimeError("IG upload: " + up.text[:400])
-    else:
-        video_url = (entry or {}).get("video_url") or f"{REPO_RAW}/videos/{slug}.mp4"
-        r = requests.post(f"{GRAPH}/{IG_USER_ID}/media", params={
-            "media_type": "REELS", "video_url": video_url, "cover_url": cover_url,
-            "caption": caption, "share_to_feed": "true", "access_token": token}, timeout=120).json()
-        if "id" not in r:
-            raise RuntimeError("IG container: " + json.dumps(r, ensure_ascii=False))
-        cid = r["id"]
-    # Reels processing can take a while, especially on 4K
+def local_video_size(slug):
+    path = f"videos/{slug}.mp4"
+    if os.path.exists(path) and os.path.getsize(path) > 0:
+        return path, os.path.getsize(path)
+    return path, 0
+
+
+def ig_video_url_for(slug, entry=None):
+    """Публичный URL, с которого Meta сама скачает ролик.
+    video_url из schedule (GitHub Releases) нужен файлам больше лимита git 100 МБ."""
+    entry_url = (entry or {}).get("video_url")
+    if entry_url:
+        return entry_url
+    if REPO_RAW:
+        return f"{REPO_RAW}/videos/{slug}.mp4"
+    return None
+
+
+def resolve_public_video_url(url):
+    """GitHub Releases отвечает 302 на HTML-hop. Meta нужен прямой файл, поэтому
+    раскрываем редирект до подписанного release-assets URL с кодом 200."""
+    if not url:
+        return url
+    try:
+        headed = requests.head(url, allow_redirects=True, timeout=30)
+        if headed.ok and getattr(headed, "url", None):
+            return headed.url
+    except Exception as ex:
+        print("IG video_url HEAD:", ex)
+    try:
+        with requests.get(url, allow_redirects=True, stream=True, timeout=30) as got:
+            if got.ok and got.url:
+                return got.url
+    except Exception as ex:
+        print("IG video_url GET:", ex)
+    return url
+
+
+def ig_should_use_video_url(slug, entry=None):
+    """Instagram Reels принимает video_url до 300 МБ. rupload оставляем запасным путём:
+    он часто отвечает ложным ProcessingFailedError, пока контейнер ещё обрабатывается."""
+    if not ig_video_url_for(slug, entry):
+        return False
+    _, size = local_video_size(slug)
+    if size > IG_REELS_MAX_BYTES:
+        return False
+    if (entry or {}).get("video_url"):
+        return True
+    return size <= GIT_RAW_MAX_BYTES
+
+
+def wait_ig_container(cid, token):
+    """Reels processing can take a while, especially on 4K."""
+    last = {}
     for _ in range(120):
         time.sleep(5)
-        s = requests.get(f"{GRAPH}/{cid}", params={
-            "fields": "status_code", "access_token": token}, timeout=30).json()
-        if s.get("status_code") == "FINISHED":
-            break
-        if s.get("status_code") == "ERROR":
-            raise RuntimeError("IG processing ERROR: " + json.dumps(s, ensure_ascii=False))
-    else:
-        raise RuntimeError("IG container not ready in time")
+        last = requests.get(f"{GRAPH}/{cid}", params={
+            "fields": "status_code,status", "access_token": token}, timeout=30).json()
+        code = last.get("status_code")
+        if code in ("FINISHED", "PUBLISHED"):
+            return last
+        if code in ("ERROR", "EXPIRED"):
+            raise RuntimeError("IG processing ERROR: " + json.dumps(last, ensure_ascii=False))
+    raise RuntimeError("IG container not ready in time: " + json.dumps(last, ensure_ascii=False))
+
+
+def publish_finished_ig_container(cid, token):
     pub = requests.post(f"{GRAPH}/{IG_USER_ID}/media_publish", params={
         "creation_id": cid, "access_token": token}, timeout=60).json()
     if "id" not in pub:
         raise RuntimeError("IG publish: " + json.dumps(pub, ensure_ascii=False))
-    perma = requests.get(f"{GRAPH}/{pub['id']}", params={
-        "fields": "permalink", "access_token": token}, timeout=30).json()
-    return perma.get("permalink") or ("https://www.instagram.com/reel/" + pub["id"])
+    fallback = "https://www.instagram.com/reel/" + pub["id"]
+    try:
+        perma = requests.get(f"{GRAPH}/{pub['id']}", params={
+            "fields": "permalink", "access_token": token}, timeout=30).json()
+        return perma.get("permalink") or fallback
+    except Exception as ex:
+        print("IG permalink недоступен, оставляю media id:", ex)
+        return fallback
+
+
+def create_ig_container_from_url(slug, caption, entry, token, cover_url):
+    video_url = resolve_public_video_url(ig_video_url_for(slug, entry))
+    r = requests.post(f"{GRAPH}/{IG_USER_ID}/media", params={
+        "media_type": "REELS", "video_url": video_url, "cover_url": cover_url,
+        "caption": caption, "share_to_feed": "true", "access_token": token}, timeout=120).json()
+    if "id" not in r:
+        raise RuntimeError("IG container: " + json.dumps(r, ensure_ascii=False))
+    return r["id"]
+
+
+def rupload_processing_failed(response):
+    return "ProcessingFailedError" in (response.text or "")
+
+
+def upload_ig_resumable_bytes(cid, uri, local, size, token):
+    upload_uri = uri or f"https://rupload.facebook.com/ig-api-upload/v21.0/{cid}"
+    with open(local, "rb") as f:
+        up = requests.post(upload_uri, headers={
+            "Authorization": f"OAuth {token}",
+            "offset": "0", "file_size": str(size),
+        }, data=f, timeout=600)
+    accepted = up.ok and '"success":false' not in up.text.replace(" ", "")
+    if accepted and not rupload_processing_failed(up):
+        return
+    # rupload нередко отдаёт 400 ProcessingFailedError, хотя файл уже принят
+    # и контейнер доходит до FINISHED в фоне. Сначала опрашиваем статус.
+    if rupload_processing_failed(up):
+        print("IG rupload ProcessingFailedError, проверяю контейнер", cid)
+        wait_ig_container(cid, token)
+        return
+    raise RuntimeError("IG upload: " + up.text[:400])
+
+
+def publish_ig_resumable(slug, caption, token, cover_url):
+    local, size = local_video_size(slug)
+    if not size:
+        raise RuntimeError("нет файла " + local)
+    r = requests.post(f"{GRAPH}/{IG_USER_ID}/media", params={
+        "media_type": "REELS", "upload_type": "resumable",
+        "cover_url": cover_url, "caption": caption, "share_to_feed": "true",
+        "access_token": token}, timeout=120).json()
+    if "id" not in r:
+        raise RuntimeError("IG container: " + json.dumps(r, ensure_ascii=False))
+    cid = r["id"]
+    upload_ig_resumable_bytes(cid, r.get("uri"), local, size, token)
+    wait_ig_container(cid, token)
+    return publish_finished_ig_container(cid, token)
+
+
+def publish_ig(slug, caption, entry=None):
+    token = os.environ["INSTAGRAM_ACCESS_TOKEN"]
+    rel = thumb_rel(slug) or f"thumbs/{slug}.png"
+    cover_url = f"{REPO_RAW}/{rel}"
+    # Обычные ролики и файлы с GitHub Releases Meta качает по публичному URL.
+    # Байтовая заливка — запасной путь, если URL недоступен или файл больше 300 МБ.
+    # После media_publish второй контейнер не создаём: иначе возможен дубль Reel.
+    if ig_should_use_video_url(slug, entry):
+        cid = None
+        try:
+            cid = create_ig_container_from_url(slug, caption, entry, token, cover_url)
+            wait_ig_container(cid, token)
+        except Exception as ex:
+            _, size = local_video_size(slug)
+            if not size:
+                raise
+            print("IG video_url не прошёл, запасной resumable:", ex)
+            return publish_ig_resumable(slug, caption, token, cover_url)
+        return publish_finished_ig_container(cid, token)
+    return publish_ig_resumable(slug, caption, token, cover_url)
 
 
 def wait_yt_processed(yt, vid, timeout=900):
