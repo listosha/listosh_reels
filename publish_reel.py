@@ -89,19 +89,63 @@ def thumb_rel(slug):
     return None
 
 
-def publish_ig(slug, caption):
+def ensure_video(slug, entry):
+    """Локальный файл для YouTube и для заливки в Instagram.
+    Если в git файла нет (ролик больше лимита GitHub 100 МБ), качаем video_url."""
+    path = f"videos/{slug}.mp4"
+    if os.path.exists(path) and os.path.getsize(path) > 0:
+        return path
+    url = (entry or {}).get("video_url")
+    if not url:
+        raise RuntimeError("нет файла " + path)
+    os.makedirs("videos", exist_ok=True)
+    print("качаю видео:", url)
+    with requests.get(url, stream=True, timeout=300) as r:
+        r.raise_for_status()
+        with open(path, "wb") as f:
+            for chunk in r.iter_content(1024 * 1024):
+                if chunk:
+                    f.write(chunk)
+    return path
+
+
+def publish_ig(slug, caption, entry=None):
     token = os.environ["INSTAGRAM_ACCESS_TOKEN"]
-    video_url = f"{REPO_RAW}/videos/{slug}.mp4"
     rel = thumb_rel(slug) or f"thumbs/{slug}.png"
     cover_url = f"{REPO_RAW}/{rel}"
-    r = requests.post(f"{GRAPH}/{IG_USER_ID}/media", params={
-        "media_type": "REELS", "video_url": video_url, "cover_url": cover_url,
-        "caption": caption, "share_to_feed": "true", "access_token": token}, timeout=120).json()
-    if "id" not in r:
-        raise RuntimeError("IG container: " + json.dumps(r, ensure_ascii=False))
-    cid = r["id"]
-    # Reels processing can take a while when IG fetches the video by URL
-    for _ in range(60):
+    local = f"videos/{slug}.mp4"
+    # Обычные ролики Meta по-прежнему качает с GitHub. Файл больше 100 МБ
+    # в git не кладём: после скачивания на раннер льём байтами, обложку оставляем.
+    use_resumable = bool((entry or {}).get("video_url")) or (
+        os.path.exists(local) and os.path.getsize(local) > 100 * 1024 * 1024
+    )
+    if use_resumable and os.path.exists(local) and os.path.getsize(local) > 0:
+        size = os.path.getsize(local)
+        r = requests.post(f"{GRAPH}/{IG_USER_ID}/media", params={
+            "media_type": "REELS", "upload_type": "resumable",
+            "cover_url": cover_url, "caption": caption, "share_to_feed": "true",
+            "access_token": token}, timeout=120).json()
+        if "id" not in r:
+            raise RuntimeError("IG container: " + json.dumps(r, ensure_ascii=False))
+        cid = r["id"]
+        upload_uri = r.get("uri") or f"https://rupload.facebook.com/ig-api-upload/v21.0/{cid}"
+        with open(local, "rb") as f:
+            up = requests.post(upload_uri, headers={
+                "Authorization": f"OAuth {token}",
+                "offset": "0", "file_size": str(size),
+            }, data=f, timeout=600)
+        if not up.ok or '"success":false' in up.text.replace(" ", ""):
+            raise RuntimeError("IG upload: " + up.text[:400])
+    else:
+        video_url = (entry or {}).get("video_url") or f"{REPO_RAW}/videos/{slug}.mp4"
+        r = requests.post(f"{GRAPH}/{IG_USER_ID}/media", params={
+            "media_type": "REELS", "video_url": video_url, "cover_url": cover_url,
+            "caption": caption, "share_to_feed": "true", "access_token": token}, timeout=120).json()
+        if "id" not in r:
+            raise RuntimeError("IG container: " + json.dumps(r, ensure_ascii=False))
+        cid = r["id"]
+    # Reels processing can take a while, especially on 4K
+    for _ in range(120):
         time.sleep(5)
         s = requests.get(f"{GRAPH}/{cid}", params={
             "fields": "status_code", "access_token": token}, timeout=30).json()
@@ -218,6 +262,7 @@ def main():
         e["branch"] = "A" if done % 2 == 0 else "B"
     plats = entry_platforms(e)
     print(f"Публикую {e['slug']} (слот {e['date']} {e['time']}, ветка {e['branch']}, режим {mode}) на: {','.join(plats)}")
+    ensure_video(e["slug"], e)
 
     results, failed = {}, []
     fresh = {}
@@ -242,7 +287,7 @@ def main():
         return 0
     if "ig" in plats:
         try:
-            fresh["instagram"] = publish_ig(e["slug"], e["caption"])
+            fresh["instagram"] = publish_ig(e["slug"], e["caption"], e)
             print("  ✓ IG:", fresh["instagram"])
         except Exception as ex:
             failed.append(f"ig: {ex}"); print("  ✗ IG:", ex)
